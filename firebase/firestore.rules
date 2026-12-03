@@ -1,0 +1,150 @@
+rules_version = '2';
+
+// UPM Smart Bus – Firestore security rules.
+// Deploy: firebase deploy --only firestore:rules --project smart-bus-prod
+//
+// Roles live in users/{uid}.role : 'super_admin' | 'admin' | 'driver'
+// Students use anonymous Auth and have NO users document.
+// super_admin documents are created manually in the Firebase console only.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------- helpers
+    function signedIn() { return request.auth != null; }
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function hasProfile() { return signedIn() && exists(profilePath()); }
+    function me() { return get(profilePath()).data; }
+    function hasRole(roles) {
+      return hasProfile() && me().active == true && me().role in roles;
+    }
+    function isAdmin() { return hasRole(['admin', 'super_admin']); }
+    function isSuperAdmin() { return hasRole(['super_admin']); }
+    function isDriver() { return hasRole(['driver']); }
+    function isStr(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+    function optStr(d, key, max) {
+      return !(key in d) || isStr(d[key], 0, max);
+    }
+
+    // ------------------------------------------------------------------ users
+    function validProfile(d) {
+      return d.keys().hasOnly(['role', 'active', 'name', 'email', 'phone',
+                               'driverId', 'busId', 'createdBy',
+                               'createdAt', 'updatedAt'])
+        && d.keys().hasAll(['role', 'active', 'name', 'email'])
+        && d.role in ['admin', 'driver']
+        && d.active is bool
+        && isStr(d.name, 1, 80)
+        && isStr(d.email, 3, 120)
+        && optStr(d, 'phone', 20)
+        && optStr(d, 'driverId', 30)
+        && (!('busId' in d) || d.busId == ''
+            || (d.busId is string && d.busId.matches('^[A-Z0-9_-]{2,24}$')));
+    }
+    // Admins manage drivers; super admins manage drivers and admins.
+    function canManageRole(role) {
+      return (role == 'driver' && isAdmin())
+          || (role == 'admin' && isSuperAdmin());
+    }
+
+    match /users/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid)
+                  || isSuperAdmin()
+                  || (isAdmin() && resource.data.role == 'driver');
+
+      // Nobody can create or edit their OWN profile (no self-promotion).
+      allow create: if signedIn() && uid != request.auth.uid
+                    && canManageRole(request.resource.data.role)
+                    && validProfile(request.resource.data)
+                    && request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if signedIn() && uid != request.auth.uid
+                    && canManageRole(resource.data.role)
+                    && request.resource.data.role == resource.data.role
+                    && request.resource.data.email == resource.data.email
+                    && validProfile(request.resource.data);
+
+      allow delete: if signedIn() && uid != request.auth.uid
+                    && canManageRole(resource.data.role);
+    }
+
+    // ------------------------------------------------------------------ buses
+    function validBusWrite(d) {
+      return d.keys().hasOnly(['routeId', 'driverName', 'driverUid', 'lat',
+                               'lng', 'speedKmh', 'heading', 'accuracyM',
+                               'isActive', 'source', 'fixTime', 'lastUpdated',
+                               'capacity', 'occupancy'])
+        && d.isActive is bool
+        && d.driverUid == request.auth.uid
+        && d.lastUpdated == request.time
+        && (!('lat' in d) || (d.lat is number && d.lat >= -90 && d.lat <= 90))
+        && (!('lng' in d) || (d.lng is number && d.lng >= -180 && d.lng <= 180))
+        && (!('speedKmh' in d) || (d.speedKmh is number && d.speedKmh >= 0 && d.speedKmh <= 150))
+        && (!('heading' in d) || (d.heading is number && d.heading >= 0 && d.heading <= 360))
+        && (!('accuracyM' in d) || (d.accuracyM is number && d.accuracyM >= 0))
+        && (!('routeId' in d) || d.routeId in ['kpz_ktag', 'k12_k13_k14'])
+        && optStr(d, 'driverName', 80)
+        && (!('source' in d) || d.source == 'driver_app')
+        && (!('fixTime' in d) || d.fixTime is timestamp);
+    }
+
+    match /buses/{busId} {
+      allow read: if signedIn();
+
+      // A driver may only write the bus assigned to them by an admin,
+      // and may not change capacity/occupancy.
+      allow create, update: if isDriver()
+        && me().busId == busId
+        && validBusWrite(request.resource.data)
+        && (resource == null
+            || !request.resource.data.diff(resource.data).affectedKeys()
+                  .hasAny(['capacity', 'occupancy']));
+
+      // Admins can force-end a stuck trip or set capacity / route.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['isActive', 'lastUpdated', 'capacity', 'routeId', 'occupancy']);
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------- announcements
+    function validAnnouncement(d) {
+      return d.keys().hasOnly(['title', 'message', 'status', 'isImportant',
+                               'authorUid', 'authorEmail', 'createdAt', 'updatedAt'])
+        && isStr(d.title, 1, 120)
+        && isStr(d.message, 1, 2000)
+        && d.status in ['published', 'draft']
+        && (!('isImportant' in d) || d.isImportant is bool)
+        && (!('authorUid' in d) || d.authorUid is string)
+        && d.updatedAt == request.time;
+    }
+
+    match /announcements/{id} {
+      // The student query filters status == 'published', which this allows.
+      allow read: if isAdmin()
+                  || (signedIn() && resource.data.status == 'published');
+      allow create: if isAdmin()
+                    && validAnnouncement(request.resource.data)
+                    && request.resource.data.authorUid == request.auth.uid
+                    && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin()
+                    && validAnnouncement(request.resource.data)
+                    && request.resource.data.get('createdAt', null)
+                         == resource.data.get('createdAt', null);
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------- routes (reserved/future)
+    match /routes/{routeId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Everything else (including the old `drivers` collection) is denied.
+  }
+}

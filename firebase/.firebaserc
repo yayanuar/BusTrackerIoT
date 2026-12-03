@@ -1,0 +1,7 @@
+{
+  "projects": {
+    "default": "smart-bus-prod",
+    "prod": "smart-bus-prod",
+    "dev": "smart-bus-dev"
+  }
+}

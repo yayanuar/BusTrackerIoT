@@ -1,0 +1,29 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "buses": {
+      ".read": "auth != null",
+      "$busId": {
+        ".write": "auth != null && root.child('trackers').child(auth.uid).val() === $busId",
+        ".validate": "newData.hasChildren(['latitude', 'longitude'])",
+        "latitude":   { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+        "longitude":  { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+        "speed_kmph": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+        "heading":    { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 360" },
+        "hdop":       { ".validate": "newData.isNumber() && newData.val() >= 0" },
+        "status":     { ".validate": "newData.isString() && newData.val().length <= 16" },
+        "bus_id":     { ".validate": "newData.isString() && newData.val().length <= 32" },
+        "routeId":    { ".validate": "newData.isString() && newData.val().length <= 32" },
+        "timestamp":  { ".validate": "newData.isNumber() || (newData.isString() && newData.val().length <= 40)" },
+        "$other":     { ".validate": "newData.isNumber() || newData.isBoolean() || (newData.isString() && newData.val().length <= 64)" }
+      }
+    },
+
+    "trackers": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}
